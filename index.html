@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Life Size Viewer</title>
+<style>
+  :root { --bg:#14171b; --panel:#1c2026; --line:#2c323a; --text:#e8ebef; --muted:#9aa3ad; --accent:#4cc2ff; --accent2:#7ee0a1; --danger:#ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #app { display:flex; height:100%; }
+  #panel { width:380px; min-width:320px; height:100%; overflow-y:auto; background:var(--panel); border-right:1px solid var(--line); padding:18px; }
+  #view { flex:1; position:relative; min-width:0; }
+  #view canvas { display:block; width:100%; height:100%; }
+  h1 { font-size:20px; margin:0 0 2px; letter-spacing:.2px; }
+  .sub { color:var(--muted); margin:0 0 16px; font-size:13px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:10px 14px; border-radius:10px; border:1px solid var(--line); background:#252a31; color:var(--text); font:inherit; cursor:pointer; user-select:none; }
+  .btn:hover { border-color:#3d4550; background:#2b313a; }
+  .btn.primary { background:var(--accent); color:#06121b; border-color:var(--accent); font-weight:600; }
+  .btn.xr { flex:1; font-weight:600; padding:14px; font-size:16px; }
+  .btn.xr.vr { background:#3a4cff; border-color:#3a4cff; color:#fff; }
+  .btn.xr.ar { background:var(--accent2); border-color:var(--accent2); color:#06170d; }
+  .btn:disabled { opacity:.4; cursor:not-allowed; }
+  .btn.small { padding:6px 10px; font-size:13px; border-radius:8px; }
+  .section { margin-top:16px; }
+  #xrMsg { color:var(--muted); font-size:13px; margin-top:8px; }
+  #status { color:var(--accent); font-size:13px; min-height:18px; margin-top:8px; }
+  #status.err { color:var(--danger); }
+  .card { border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:10px; background:#181c21; }
+  .card.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+  .card .head { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; cursor:pointer; }
+  .card .name { font-weight:600; word-break:break-all; }
+  .card .kind { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.5px; }
+  .card .dims { color:var(--accent2); font-size:13px; margin:6px 0; }
+  .card label { font-size:13px; color:var(--muted); }
+  .card input[type=number], .card select { background:#0f1215; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 8px; font:inherit; font-size:14px; }
+  .card input[type=number] { width:90px; }
+  .card .grid { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; margin:8px 0; }
+  .x { background:none; border:none; color:var(--muted); font-size:18px; cursor:pointer; padding:0 4px; }
+  .x:hover { color:var(--danger); }
+  details { margin-top:16px; color:var(--muted); font-size:13px; }
+  details summary { cursor:pointer; color:var(--text); font-size:14px; }
+  details table { border-collapse:collapse; margin-top:8px; width:100%; }
+  details td { padding:3px 4px; vertical-align:top; border-bottom:1px solid var(--line); }
+  details td:first-child { color:var(--text); white-space:nowrap; }
+  #drop { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:rgba(76,194,255,.15); border:3px dashed var(--accent); font-size:22px; pointer-events:none; }
+  #hint { position:absolute; left:12px; bottom:10px; color:var(--muted); font-size:12px; pointer-events:none; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); pointer-events:none; text-align:center; padding:20px; }
+  @media (max-width: 760px) { #app { flex-direction:column; } #panel { width:100%; height:auto; max-height:55%; border-right:none; border-bottom:1px solid var(--line);} }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <h1>Life Size Viewer</h1>
+    <p class="sub">STL · OBJ · GLB · PLY · 3MF · JPG · PNG · WEBP — view at real size or bigger in VR or passthrough.</p>
+
+    <div class="row">
+      <label class="btn primary">＋ Add files<input id="file" type="file" multiple hidden
+        accept=".stl,.obj,.glb,.gltf,.ply,.3mf,image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif"></label>
+      <button id="testCube" class="btn">Add 10 cm test cube</button>
+    </div>
+    <div id="status"></div>
+
+    <div class="section row">
+      <button id="vrBtn" class="btn xr vr" disabled>Enter VR</button>
+      <button id="arBtn" class="btn xr ar" disabled>Passthrough</button>
+    </div>
+    <div id="xrMsg">Checking for VR support…</div>
+
+    <div id="items"></div>
+
+    <details open>
+      <summary>Controls in the headset</summary>
+      <table>
+        <tr><td>Trigger or grip</td><td>Grab and move the item you point at</td></tr>
+        <tr><td>Grab with both hands</td><td>Pull apart to enlarge, push together to shrink, twist to rotate (snaps to 100%)</td></tr>
+        <tr><td>Right stick ↑ / ↓</td><td>Make selected item bigger / smaller</td></tr>
+        <tr><td>Right stick ← / →</td><td>Rotate selected item</td></tr>
+        <tr><td>A</td><td>Reset to life size (100%)</td></tr>
+        <tr><td>B</td><td>Put it on the floor</td></tr>
+        <tr><td>Left stick</td><td>Walk around (or just walk for real)</td></tr>
+        <tr><td>X</td><td>Bring selected item in front of you</td></tr>
+        <tr><td>Y</td><td>Select next item</td></tr>
+        <tr><td>Left stick click</td><td>Show / hide the info panel on your left hand</td></tr>
+        <tr><td>Hand tracking</td><td>Pinch = grab, pinch with both hands = resize</td></tr>
+      </table>
+      <p>To add more files, exit VR (Meta button → exit), add them here, then enter again. Everything stays where you left it.</p>
+    </details>
+  </aside>
+  <main id="view">
+    <div id="empty">Add an STL, model or image to get started.<br>Then press <b>Enter VR</b> or <b>Passthrough</b>.</div>
+    <div id="drop">Drop files to add them</div>
+    <div id="hint">Preview: drag to orbit · scroll to zoom · right-drag to pan · click an item to select it</div>
+  </main>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+// ---------- Optional fast raycasting for big meshes ----------
+let BVH = null;
+try {
+  BVH = await import('https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js');
+  THREE.BufferGeometry.prototype.computeBoundsTree = BVH.computeBoundsTree;
+  THREE.BufferGeometry.prototype.disposeBoundsTree = BVH.disposeBoundsTree;
+  THREE.Mesh.prototype.raycast = BVH.acceleratedRaycast;
+} catch (e) { console.warn('three-mesh-bvh not available, using plain raycasting', e); BVH = null; }
+
+// ---------- Constants ----------
+const UNITS = { mm: 0.001, cm: 0.01, m: 1, in: 0.0254, ft: 0.3048 };
+const MIN_SCALE = 0.0001, MAX_SCALE = 10000;
+const EYE = 1.6;
+const $ = (s) => document.querySelector(s);
+const statusEl = $('#status');
+function setStatus(msg, err = false) { statusEl.textContent = msg || ''; statusEl.classList.toggle('err', !!err); }
+
+// ---------- Renderer / scene ----------
+const view = $('#view');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+view.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const VR_BG = new THREE.Color(0x1d2126);
+scene.background = VR_BG;
+
+const dolly = new THREE.Group();           // the "player": moved by left-stick walking
+scene.add(dolly);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 2000);
+camera.position.set(0, EYE, 0);
+dolly.add(camera);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2.0); sun.position.set(3, 6, 4); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.7); fill.position.set(-4, 2, -3); scene.add(fill);
+
+// Floor grid: 1 m squares (with 10 cm sub-grid near you) so you can feel the scale
+const floor = new THREE.Group();
+const grid1 = new THREE.GridHelper(40, 40, 0x5a6470, 0x3a424c); floor.add(grid1);
+const grid01 = new THREE.GridHelper(4, 40, 0x2f363e, 0x2f363e); grid01.position.y = 0.001; floor.add(grid01);
+const floorPlane = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: 0x181b20 }));
+floorPlane.rotation.x = -Math.PI / 2; floorPlane.position.y = -0.002; floor.add(floorPlane);
+scene.add(floor);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.2, -1.5);
+controls.enableDamping = true;
+controls.update();
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  if (renderer.xr.isPresenting) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+resize();
+
+// ---------- Loaders ----------
+const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+const gltfLoader = new GLTFLoader().setDRACOLoader(draco).setMeshoptDecoder(MeshoptDecoder);
+const modelMaterial = () => new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide });
+
+function prepGeometry(geo) {
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  if (BVH && geo.index !== undefined && geo.attributes.position.count > 3) {
+    try { geo.computeBoundsTree(); } catch (e) { /* ignore */ }
+  }
+  return geo;
+}
+
+async function loadModel(file, ext) {
+  const buf = await file.arrayBuffer();
+  let obj;
+  if (ext === 'stl') {
+    const geo = new STLLoader().parse(buf);
+    geo.deleteAttribute('normal'); // many exporters write blank normals; recompute them
+    const mat = modelMaterial();
+    if (geo.hasColors) { mat.vertexColors = true; mat.color.set(0xffffff); }
+    obj = new THREE.Mesh(prepGeometry(geo), mat);
+  } else if (ext === 'ply') {
+    const geo = new PLYLoader().parse(buf);
+    const hasColor = !!geo.attributes.color;
+    if (geo.index) {
+      const mat = modelMaterial(); if (hasColor) { mat.vertexColors = true; mat.color.set(0xffffff); }
+      obj = new THREE.Mesh(prepGeometry(geo), mat);
+    } else {
+      obj = new THREE.Points(geo, new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, vertexColors: hasColor, color: hasColor ? 0xffffff : 0xc9ced6 }));
+    }
+  } else if (ext === 'obj') {
+    obj = new OBJLoader().parse(new TextDecoder().decode(buf));
+    obj.traverse(o => { if (o.isMesh) { prepGeometry(o.geometry); o.material = modelMaterial(); } });
+  } else if (ext === '3mf') {
+    obj = new ThreeMFLoader().parse(buf);
+    obj.traverse(o => { if (o.isMesh) { prepGeometry(o.geometry); if (o.material) o.material.side = THREE.DoubleSide; } });
+  } else if (ext === 'glb' || ext === 'gltf') {
+    const gltf = await new Promise((res, rej) => gltfLoader.parse(buf, '', res, rej));
+    obj = gltf.scene;
+    obj.traverse(o => { if (o.isMesh) prepGeometry(o.geometry); });
+  } else throw new Error('Unsupported model type');
+  return obj;
+}
+
+async function decodeImage(file) {
+  try { return await createImageBitmap(file); }
+  catch (e) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image(); img.src = url; await img.decode(); return img;
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+}
+
+async function loadImageMesh(file) {
+  let src;
+  try { src = await decodeImage(file); }
+  catch (e) { throw new Error('This image format can\'t be opened here (try JPG or PNG)'); }
+  const w0 = src.width, h0 = src.height;
+  const maxTex = Math.min(renderer.capabilities.maxTextureSize, 8192);
+  const k = Math.min(1, maxTex / Math.max(w0, h0));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w0 * k)); canvas.height = Math.max(1, Math.round(h0 * k));
+  canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+  if (src.close) src.close();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  const aspect = h0 / w0;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, toneMapped: false }));
+  return { mesh, aspect, pxW: w0, pxH: h0 };
+}
+
+// ---------- Items ----------
+const items = [];
+let selected = null;
+let nextId = 1;
+
+function setupItem(item, object) {
+  // root (position/rotation/scale in world) -> pivot (re-centres) -> orient (up-axis fix) -> object
+  item.root = new THREE.Group();
+  item.pivot = new THREE.Group();
+  item.orient = new THREE.Group();
+  item.object = object;
+  item.orient.add(object);
+  item.pivot.add(item.orient);
+  item.root.add(item.pivot);
+  object.traverse(o => { o.userData.item = item; });
+  scene.add(item.root);
+  recenter(item);
+}
+
+function recenter(item) {
+  item.pivot.remove(item.orient);
+  item.orient.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(item.orient);
+  item.pivot.add(item.orient);
+  const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+  if (item.kind === 'image') size.z = Math.max(size.z, 0.002);
+  item.pivot.position.copy(center).negate();
+  item.sizeUnits = size;
+  // outline box for "selected" display
+  if (item.outline) { item.root.remove(item.outline); item.outline.geometry.dispose(); }
+  const pad = 1.02;
+  const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x * pad || 1e-4, size.y * pad || 1e-4, size.z * pad || 1e-4));
+  item.outline = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x4cc2ff, transparent: true, opacity: 0.9, depthTest: true }));
+  item.outline.visible = item === selected;
+  item.outline.raycast = () => {};
+  item.root.add(item.outline);
+}
+
+function applyScale(item) {
+  item.userScale = THREE.MathUtils.clamp(item.userScale, MIN_SCALE, MAX_SCALE);
+  item.root.scale.setScalar(item.baseScale * item.userScale);
+  hudDirty = true;
+  updateCard(item);
+}
+
+function worldSize(item) { return item.sizeUnits.clone().multiplyScalar(item.baseScale * item.userScale); }
+function lifeSize(item) { return item.sizeUnits.clone().multiplyScalar(item.baseScale); }
+
+function fmtLen(m) {
+  if (m >= 1) return m.toFixed(m >= 10 ? 1 : 2) + ' m';
+  if (m >= 0.01) return (m * 100).toFixed(1) + ' cm';
+  return (m * 1000).toFixed(1) + ' mm';
+}
+function fmtDims(v, kind) {
+  return kind === 'image' ? `${fmtLen(v.x)} × ${fmtLen(v.y)}` : `${fmtLen(v.x)} × ${fmtLen(v.y)} × ${fmtLen(v.z)}`;
+}
+function fmtPct(s) {
+  const p = s * 100;
+  return (p >= 100 ? Math.round(p) : p >= 10 ? p.toFixed(1) : p.toPrecision(2)) + '%';
+}
+
+// viewer pose for placement: headset pose when in XR, otherwise the default standing spot
+function viewerPose() {
+  const pos = new THREE.Vector3(), dir = new THREE.Vector3(0, 0, -1);
+  if (renderer.xr.isPresenting) {
+    camera.getWorldPosition(pos); camera.getWorldDirection(dir);
+  } else {
+    dolly.localToWorld(pos.set(0, EYE, 0));
+    dir.set(0, 0, -1).applyQuaternion(dolly.quaternion);
+  }
+  dir.y = 0; if (dir.lengthSq() < 1e-6) dir.set(0, 0, -1); dir.normalize();
+  return { pos, dir };
+}
+
+function placeInFront(item, lateral = 0) {
+  const { pos, dir } = viewerPose();
+  const s = worldSize(item);
+  const maxDim = Math.max(s.x, s.y, s.z);
+  const dist = Math.max(0.7, Math.max(s.z, s.x) * 0.5 + Math.max(0.6, s.y * 0.6));
+  const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+  const p = pos.clone().addScaledVector(dir, dist).addScaledVector(right, lateral);
+  // tall things stand on the floor, small things float at chest height
+  p.y = s.y > 1.0 ? s.y / 2 : Math.max(1.25, s.y / 2 + 0.05);
+  if (item.kind === 'image' && s.y <= 1.0) p.y = Math.max(1.4, s.y / 2 + 0.05);
+  item.root.position.copy(p);
+  // face the viewer
+  item.root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dir.x, -dir.z));
+  hudDirty = true;
+  return maxDim;
+}
+
+function putOnFloor(item) {
+  item.root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(item.pivot);
+  if (!box.isEmpty()) item.root.position.y -= box.min.y;
+}
+
+function addItem(item, object) {
+  item.id = nextId++;
+  setupItem(item, object);
+  items.push(item);
+  applyScale(item);
+  buildCard(item);
+  select(item);
+  $('#empty').style.display = 'none';
+  return item;
+}
+
+function removeItem(item) {
+  scene.remove(item.root);
+  item.root.traverse(o => {
+    if (o.geometry) { o.geometry.disposeBoundsTree?.(); o.geometry.dispose(); }
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.map?.dispose(); m.dispose(); });
+  });
+  items.splice(items.indexOf(item), 1);
+  item.card.remove();
+  for (const c of ctrls) if (c.grab?.item === item) c.grab = null;
+  if (twoHand?.item === item) twoHand = null;
+  if (selected === item) select(items[items.length - 1] || null);
+  if (!items.length) $('#empty').style.display = '';
+}
+
+function select(item) {
+  selected = item;
+  for (const it of items) {
+    if (it.outline) it.outline.visible = it === item;
+    it.card?.classList.toggle('sel', it === item);
+  }
+  hudDirty = true;
+}
+
+// ---------- File handling ----------
+async function handleFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const added = [];
+  for (const file of files) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const isImage = file.type.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'].includes(ext);
+    setStatus(`Loading ${file.name}…`);
+    try {
+      if (isImage) {
+        const { mesh, aspect, pxW, pxH } = await loadImageMesh(file);
+        // default: longest side = 1 m. Set the real size in the card.
+        const widthM = aspect > 1 ? 1 / aspect : 1;
+        added.push(addItem({ kind: 'image', name: file.name, baseScale: widthM, userScale: 1, aspect, px: `${pxW}×${pxH}px`, imgUnit: 'cm' }, mesh));
+      } else if (['stl', 'obj', 'ply', '3mf', 'glb', 'gltf'].includes(ext)) {
+        const obj = await loadModel(file, ext);
+        const unit = (ext === 'glb' || ext === 'gltf') ? 'm' : 'mm';
+        const item = { kind: 'model', name: file.name, unit, baseScale: UNITS[unit], userScale: 1, zUp: false };
+        addItem(item, obj);
+        if (['stl', '3mf', 'ply'].includes(ext)) setZUp(item, true); // 3D-print files are usually Z-up
+        added.push(item);
+      } else {
+        throw new Error('Unsupported file type .' + ext);
+      }
+    } catch (e) {
+      console.error(e);
+      setStatus(`${file.name}: ${e.message || e}`, true);
+      continue;
+    }
+    setStatus('');
+  }
+  layoutBatch(added);
+  if (added.length) setStatus(`Added ${added.length} item${added.length > 1 ? 's' : ''}.`);
+}
+
+function layoutBatch(list) {
+  if (!list.length) return;
+  const widths = list.map(it => Math.max(worldSize(it).x, 0.2) + 0.3);
+  const total = widths.reduce((a, b) => a + b, 0);
+  let x = -total / 2;
+  list.forEach((it, i) => { placeInFront(it, x + widths[i] / 2); x += widths[i]; });
+  if (!renderer.xr.isPresenting) frameAll();
+}
+
+function frameAll() {
+  if (!items.length) return;
+  const box = new THREE.Box3();
+  for (const it of items) { it.root.updateMatrixWorld(true); box.expandByObject(it.pivot); }
+  const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+  const r = Math.max(s.length() / 2, 0.1);
+  const dist = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.1;
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  if (dir.lengthSq() < 1e-6) dir.set(0, 0.2, 1).normalize();
+  controls.target.copy(c);
+  camera.position.copy(c).addScaledVector(dir, dist);
+  camera.near = Math.max(0.001, dist / 1000); camera.far = dist * 100 + 100; camera.updateProjectionMatrix();
+  controls.update();
+}
+
+$('#file').addEventListener('change', (e) => { handleFiles(e.target.files); e.target.value = ''; });
+$('#testCube').addEventListener('click', () => {
+  const m = new THREE.Mesh(prepGeometry(new THREE.BoxGeometry(100, 100, 100)), new THREE.MeshStandardMaterial({ color: 0xffb347, roughness: 0.6 }));
+  const it = addItem({ kind: 'model', name: '10 cm test cube', unit: 'mm', baseScale: UNITS.mm, userScale: 1, zUp: false }, m);
+  layoutBatch([it]);
+});
+// drag & drop (desktop)
+const dropEl = $('#drop');
+window.addEventListener('dragover', (e) => { e.preventDefault(); dropEl.style.display = 'flex'; });
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget === null) dropEl.style.display = 'none'; });
+window.addEventListener('drop', (e) => { e.preventDefault(); dropEl.style.display = 'none'; handleFiles(e.dataTransfer.files); });
+
+function setZUp(item, on) {
+  item.zUp = on;
+  item.orient.rotation.x = on ? -Math.PI / 2 : 0;
+  recenter(item);
+  applyScale(item);
+}
+
+// ---------- Item cards (2D panel) ----------
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function buildCard(item) {
+  const card = el('div', { class: 'card' });
+  const head = el('div', { class: 'head', onclick: () => select(item) },
+    el('div', {}, el('div', { class: 'name' }, item.name), el('div', { class: 'kind' }, item.kind === 'image' ? `image · ${item.px}` : 'model')),
+    el('button', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); removeItem(item); } }, '✕'));
+  card.append(head);
+  const dims = el('div', { class: 'dims' });
+  card.append(dims);
+  const grid = el('div', { class: 'grid' });
+  card.append(grid);
+
+  const pct = el('input', { type: 'number', min: '0.01', step: 'any' });
+  pct.addEventListener('change', () => { const v = parseFloat(pct.value); if (v > 0) { item.userScale = v / 100; applyScale(item); } });
+
+  if (item.kind === 'model') {
+    const unitSel = el('select', {});
+    for (const u of Object.keys(UNITS)) { const o = el('option', { value: u }, u); if (u === item.unit) o.selected = true; unitSel.append(o); }
+    unitSel.addEventListener('change', () => { item.unit = unitSel.value; item.baseScale = UNITS[item.unit]; applyScale(item); });
+    grid.append(el('label', {}, 'File units'), unitSel);
+  } else {
+    const wIn = el('input', { type: 'number', min: '0.01', step: 'any' });
+    const hIn = el('input', { type: 'number', min: '0.01', step: 'any' });
+    const uSel = el('select', {});
+    for (const u of ['cm', 'm', 'in', 'mm']) { const o = el('option', { value: u }, u); if (u === item.imgUnit) o.selected = true; uSel.append(o); }
+    uSel.addEventListener('change', () => { item.imgUnit = uSel.value; updateCard(item); });
+    wIn.addEventListener('change', () => { const v = parseFloat(wIn.value); if (v > 0) { item.baseScale = v * UNITS[item.imgUnit]; applyScale(item); } });
+    hIn.addEventListener('change', () => { const v = parseFloat(hIn.value); if (v > 0) { item.baseScale = v * UNITS[item.imgUnit] / item.aspect; applyScale(item); } });
+    grid.append(el('label', {}, 'Real width'), el('div', { class: 'row' }, wIn, uSel));
+    grid.append(el('label', {}, 'Real height'), hIn);
+    item.ui = { wIn, hIn };
+  }
+  grid.append(el('label', {}, 'Scale %'), el('div', { class: 'row' }, pct, el('span', { class: 'kind' }, '100 = life size')));
+
+  const btns = el('div', { class: 'row' },
+    el('button', { class: 'btn small', onclick: () => { item.userScale = 1; applyScale(item); } }, 'Life size'),
+    el('button', { class: 'btn small', onclick: () => { item.userScale *= 2; applyScale(item); } }, '×2'),
+    el('button', { class: 'btn small', onclick: () => { item.userScale /= 2; applyScale(item); } }, '÷2'),
+    el('button', { class: 'btn small', onclick: () => { placeInFront(item); if (!renderer.xr.isPresenting) frameAll(); } }, 'Bring to front'),
+    el('button', { class: 'btn small', onclick: () => putOnFloor(item) }, 'On floor'));
+  if (item.kind === 'model') btns.append(el('button', { class: 'btn small', title: 'Switch between Z-up and Y-up', onclick: () => setZUp(item, !item.zUp) }, 'Flip up-axis'));
+  card.append(btns);
+
+  item.card = card; item.ui = Object.assign(item.ui || {}, { dims, pct });
+  $('#items').append(card);
+  updateCard(item);
+}
+
+function updateCard(item) {
+  if (!item.ui || renderer.xr.isPresenting) return;
+  const life = lifeSize(item), now = worldSize(item);
+  item.ui.dims.textContent = item.userScale === 1
+    ? `Life size: ${fmtDims(life, item.kind)}`
+    : `Now: ${fmtDims(now, item.kind)}  (life: ${fmtDims(life, item.kind)})`;
+  if (document.activeElement !== item.ui.pct) item.ui.pct.value = +(item.userScale * 100).toPrecision(5);
+  if (item.kind === 'image') {
+    const u = UNITS[item.imgUnit];
+    if (document.activeElement !== item.ui.wIn) item.ui.wIn.value = +(life.x / u).toPrecision(5);
+    if (document.activeElement !== item.ui.hIn) item.ui.hIn.value = +(life.y / u).toPrecision(5);
+  }
+}
+
+// click-to-select in the 2D preview
+{
+  const rc = new THREE.Raycaster(); let down = null;
+  renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+    const r = renderer.domElement.getBoundingClientRect();
+    rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+    rc.firstHitOnly = true;
+    const hit = rc.intersectObjects(items.map(i => i.pivot), true)[0];
+    if (hit?.object.userData.item) { select(hit.object.userData.item); hit.object.userData.item.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  });
+}
+
+// ---------- XR session buttons ----------
+const vrBtn = $('#vrBtn'), arBtn = $('#arBtn'), xrMsg = $('#xrMsg');
+let xrMode = null;
+(async () => {
+  if (!navigator.xr) {
+    xrMsg.textContent = window.isSecureContext
+      ? 'VR not available in this browser. Open this page in the Meta Quest Browser to go into VR — you can still preview here.'
+      : 'VR needs a secure (https://) address. Host this page on https (e.g. GitHub Pages) and open it in the Quest Browser.';
+    return;
+  }
+  const [vr, ar] = await Promise.all([
+    navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
+    navigator.xr.isSessionSupported('immersive-ar').catch(() => false)]);
+  vrBtn.disabled = !vr; arBtn.disabled = !ar;
+  xrMsg.textContent = vr || ar ? 'Ready. Add files, then enter VR (virtual room) or Passthrough (your real room).'
+    : 'This browser has WebXR but no headset was found. Open the page in the Quest Browser.';
+})();
+
+async function startXR(mode) {
+  if (renderer.xr.isPresenting) return;
+  const opts = { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'] };
+  try {
+    const session = await navigator.xr.requestSession(mode, opts);
+    xrMode = mode;
+    if (mode === 'immersive-ar') { scene.background = null; floor.visible = false; }
+    else { scene.background = VR_BG; floor.visible = true; }
+    session.addEventListener('end', onXREnd);
+    // reset the "player" to the standing spot so items appear in front of you
+    dolly.position.set(0, 0, 0); dolly.quaternion.identity();
+    camera.userData.preview = { pos: camera.position.clone(), q: camera.quaternion.clone(), target: controls.target.clone() };
+    controls.enabled = false;
+    await renderer.xr.setSession(session);
+    hudDirty = true;
+  } catch (e) {
+    console.error(e); setStatus('Could not start: ' + (e.message || e), true);
+  }
+}
+function onXREnd() {
+  xrMode = null;
+  scene.background = VR_BG; floor.visible = true;
+  dolly.position.set(0, 0, 0); dolly.quaternion.identity();
+  const p = camera.userData.preview;
+  if (p) { camera.position.copy(p.pos); camera.quaternion.copy(p.q); controls.target.copy(p.target); }
+  controls.enabled = true;
+  setTimeout(resize, 50);
+  for (const it of items) updateCard(it);
+  for (const c of ctrls) { c.grab = null; c.grabCount = 0; }
+  twoHand = null;
+}
+vrBtn.addEventListener('click', () => startXR('immersive-vr'));
+arBtn.addEventListener('click', () => startXR('immersive-ar'));
+
+// ---------- Controllers & hands ----------
+const ctrlFactory = new XRControllerModelFactory();
+const handFactory = new XRHandModelFactory();
+const ctrls = [];
+let twoHand = null;
+
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(ctrlFactory.createControllerModel(grip));
+  const hand = renderer.xr.getHand(i);
+  hand.add(handFactory.createHandModel(hand, 'spheres'));
+  dolly.add(c, grip, hand);
+
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }));
+  line.scale.z = 5; line.visible = false; line.raycast = () => {};
+  c.add(line);
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.008, 12, 8), new THREE.MeshBasicMaterial({ color: 0x4cc2ff }));
+  dot.visible = false; dot.raycast = () => {};
+  scene.add(dot);
+
+  const s = { i, c, grip, hand, line, dot, handedness: null, gamepad: null, isHand: false, grab: null, grabCount: 0, prev: [], hover: null };
+  c.addEventListener('connected', (e) => {
+    s.handedness = e.data.handedness; s.gamepad = e.data.gamepad || null; s.isHand = !!e.data.hand;
+    line.visible = true; line.scale.z = s.isHand ? 0.5 : 5;
+    attachHud();
+  });
+  c.addEventListener('disconnected', () => { s.handedness = null; s.gamepad = null; endGrab(s, true); dot.visible = false; attachHud(); });
+  c.addEventListener('selectstart', () => startGrab(s));
+  c.addEventListener('selectend', () => endGrab(s));
+  c.addEventListener('squeezestart', () => startGrab(s));
+  c.addEventListener('squeezeend', () => endGrab(s));
+  ctrls.push(s);
+}
+
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+raycaster.params.Points.threshold = 0.01;
+raycaster.params.Line.threshold = 0.005;
+const _m = new THREE.Matrix4(), _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+
+function rayFrom(s) {
+  s.c.updateMatrixWorld(true);
+  raycaster.ray.origin.setFromMatrixPosition(s.c.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).transformDirection(s.c.matrixWorld);
+  raycaster.far = 200;
+}
+
+function pick(s) {
+  if (!items.length) return null;
+  rayFrom(s);
+  const hit = raycaster.intersectObjects(items.map(i => i.pivot), true).find(h => h.object.userData.item);
+  if (hit) return { item: hit.object.userData.item, point: hit.point, dist: hit.distance };
+  // near grab: controller/hand inside or very close to an item's box
+  const p = raycaster.ray.origin; let best = null, bestVol = Infinity;
+  for (const it of items) {
+    const b = new THREE.Box3().setFromObject(it.pivot).expandByScalar(0.08);
+    if (b.containsPoint(p)) { const sz = b.getSize(_v); const vol = sz.x * sz.y * sz.z; if (vol < bestVol) { bestVol = vol; best = it; } }
+  }
+  return best ? { item: best, point: p.clone(), dist: 0 } : null;
+}
+
+function startGrab(s) {
+  s.grabCount++;
+  if (s.grabCount > 1 || s.grab) return;
+  const hit = pick(s);
+  if (!hit) return;
+  scene.updateMatrixWorld(true);
+  select(hit.item);
+  s.grab = { item: hit.item };
+  const other = ctrls.find(o => o !== s && o.grab && o.grab.item === hit.item);
+  if (other) beginTwoHand(hit.item, other, s); else beginOneHand(s);
+  pulse(s, 0.3, 25);
+}
+
+function endGrab(s, force = false) {
+  s.grabCount = force ? 0 : Math.max(0, s.grabCount - 1);
+  if (s.grabCount > 0 || !s.grab) return;
+  const item = s.grab.item;
+  s.grab = null;
+  if (twoHand && twoHand.item === item) {
+    twoHand = null;
+    const other = ctrls.find(o => o.grab && o.grab.item === item);
+    if (other) { scene.updateMatrixWorld(true); beginOneHand(other); }
+  }
+}
+
+function beginOneHand(s) {
+  s.grab.offset = new THREE.Matrix4().copy(s.c.matrixWorld).invert().multiply(s.grab.item.root.matrixWorld);
+}
+
+function ctrlPos(s, out) { return out.setFromMatrixPosition(s.c.matrixWorld); }
+function yawOf(a, b) { return Math.atan2(b.x - a.x, b.z - a.z); }
+
+function beginTwoHand(item, a, b) {
+  const pa = ctrlPos(a, new THREE.Vector3()), pb = ctrlPos(b, new THREE.Vector3());
+  const mid = pa.clone().add(pb).multiplyScalar(0.5);
+  twoHand = {
+    item, a, b,
+    d0: Math.max(pa.distanceTo(pb), 0.01), yaw0: yawOf(pa, pb), s0: item.userScale,
+    rel0: item.root.position.clone().sub(mid), q0: item.root.quaternion.clone(), snapped: false,
+  };
+}
+
+function pulse(s, intensity, ms) {
+  const h = s.gamepad?.hapticActuators?.[0];
+  try { h?.pulse?.(intensity, ms); } catch (e) { /* ignore */ }
+}
+
+const Y = new THREE.Vector3(0, 1, 0);
+
+function updateGrabs() {
+  scene.updateMatrixWorld(true);
+  if (twoHand) {
+    const t = twoHand, it = t.item;
+    const pa = ctrlPos(t.a, new THREE.Vector3()), pb = ctrlPos(t.b, new THREE.Vector3());
+    const mid = pa.clone().add(pb).multiplyScalar(0.5);
+    const f = pa.distanceTo(pb) / t.d0;
+    let ns = THREE.MathUtils.clamp(t.s0 * f, MIN_SCALE, MAX_SCALE);
+    // sticky life size
+    if (Math.abs(ns - 1) < 0.04) { ns = 1; if (!t.snapped) { pulse(t.a, 0.6, 40); pulse(t.b, 0.6, 40); t.snapped = true; } }
+    else t.snapped = false;
+    const fEff = ns / t.s0;
+    const dq = _q.setFromAxisAngle(Y, yawOf(pa, pb) - t.yaw0);
+    it.root.quaternion.copy(dq).multiply(t.q0);
+    it.root.position.copy(t.rel0).applyQuaternion(dq).multiplyScalar(fEff).add(mid);
+    it.userScale = ns;
+    applyScale(it);
+  } else {
+    for (const s of ctrls) {
+      if (!s.grab?.offset) continue;
+      const it = s.grab.item;
+      _m.multiplyMatrices(s.c.matrixWorld, s.grab.offset).decompose(it.root.position, it.root.quaternion, _s);
+      it.root.scale.setScalar(it.baseScale * it.userScale);
+    }
+  }
+}
+
+let hoverTick = 0;
+function updateHover() {
+  hoverTick++;
+  for (const s of ctrls) {
+    if (!s.handedness) { s.dot.visible = false; continue; }
+    if ((hoverTick + s.i) % 2) continue; // alternate controllers each frame
+    const hit = s.grab ? null : pick(s);
+    s.hover = hit;
+    const max = s.isHand ? 0.5 : 5;
+    if (hit && hit.dist > 0) {
+      s.line.scale.z = hit.dist; s.dot.position.copy(hit.point); s.dot.visible = true;
+      s.line.material.color.set(0x4cc2ff);
+    } else {
+      s.line.scale.z = s.grab ? 0.15 : max; s.dot.visible = false;
+      s.line.material.color.set(s.grab ? 0x7ee0a1 : 0xffffff);
+    }
+  }
+}
+
+// ---------- Gamepad: sticks & buttons ----------
+function dz(v) { return Math.abs(v) < 0.15 ? 0 : (v - Math.sign(v) * 0.15) / 0.85; }
+
+function updateGamepads(dt) {
+  for (const s of ctrls) {
+    const gp = s.gamepad;
+    if (!gp || s.isHand) continue;
+    const ax = dz(gp.axes[2] || 0), ay = dz(gp.axes[3] || 0);
+    const pressed = gp.buttons.map(b => b.pressed);
+    const edge = (i) => pressed[i] && !s.prev[i];
+
+    if (s.handedness === 'right') {
+      if (selected && (ax || ay)) {
+        if (ay) { selected.userScale *= Math.exp(-ay * dt * 1.4); applyScale(selected); }
+        if (ax) { selected.root.quaternion.premultiply(_q.setFromAxisAngle(Y, -ax * dt * 1.8)); }
+        // keep a held item consistent while changing it with the stick
+        for (const o of ctrls) if (o.grab?.item === selected && o.grab.offset) { scene.updateMatrixWorld(true); beginOneHand(o); }
+      }
+      if (edge(4) && selected) { selected.userScale = 1; applyScale(selected); pulse(s, 0.5, 40); }      // A
+      if (edge(5) && selected) { putOnFloor(selected); pulse(s, 0.4, 30); }                                  // B
+    } else if (s.handedness === 'left') {
+      if (ax || ay) {
+        const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+        const right = new THREE.Vector3().crossVectors(fwd, Y).normalize();
+        const speed = 2.0 * dt;
+        dolly.position.addScaledVector(fwd, -ay * speed).addScaledVector(right, ax * speed);
+      }
+      if (edge(4) && selected) { placeInFront(selected); for (const o of ctrls) if (o.grab?.item === selected) { scene.updateMatrixWorld(true); beginOneHand(o); } pulse(s, 0.4, 30); } // X
+      if (edge(5) && items.length) { const i = items.indexOf(selected); select(items[(i + 1) % items.length]); pulse(s, 0.3, 20); }    // Y
+      if (edge(3)) { hud.visible = !hud.visible; }                                                          // stick click
+    }
+    s.prev = pressed;
+  }
+}
+
+// ---------- HUD on the left hand ----------
+const hudCanvas = document.createElement('canvas'); hudCanvas.width = 640; hudCanvas.height = 400;
+const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.192, 0.12), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, toneMapped: false }));
+hud.renderOrder = 999; hud.raycast = () => {};
+let hudDirty = true, hudTimer = 0;
+
+function attachHud() {
+  const left = ctrls.find(s => s.handedness === 'left');
+  hud.parent?.remove(hud);
+  if (left) {
+    left.grip.add(hud);
+    hud.position.set(0.02, 0.07, -0.02);
+    hud.rotation.set(-Math.PI / 4, 0, 0);
+  } else {
+    camera.add(hud);
+    hud.position.set(-0.12, -0.12, -0.45);
+    hud.rotation.set(0, 0, 0);
+  }
+  hudDirty = true;
+}
+attachHud();
+
+function drawHud() {
+  const g = hudCanvas.getContext('2d'), W = hudCanvas.width, H = hudCanvas.height;
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = 'rgba(16,19,23,0.88)'; roundRect(g, 0, 0, W, H, 28); g.fill();
+  g.fillStyle = '#e8ebef'; g.font = '600 34px system-ui, sans-serif';
+  const it = selected;
+  if (!it) {
+    g.fillText('No item selected', 28, 56);
+    g.fillStyle = '#9aa3ad'; g.font = '26px system-ui, sans-serif';
+    g.fillText('Exit VR and add files on the page.', 28, 104);
+  } else {
+    let name = it.name; while (g.measureText(name).width > W - 56 && name.length > 4) name = name.slice(0, -2);
+    if (name !== it.name) name += '…';
+    g.fillText(name, 28, 56);
+    const life = it.userScale === 1;
+    g.font = '700 54px system-ui, sans-serif'; g.fillStyle = life ? '#7ee0a1' : '#4cc2ff';
+    g.fillText(fmtPct(it.userScale), 28, 124);
+    if (life) { g.font = '600 28px system-ui, sans-serif'; g.fillText('LIFE SIZE', 28 + g.measureText('100%').width + 120, 118); }
+    g.fillStyle = '#e8ebef'; g.font = '28px system-ui, sans-serif';
+    g.fillText(fmtDims(worldSize(it), it.kind), 28, 172);
+    g.fillStyle = '#9aa3ad'; g.font = '22px system-ui, sans-serif';
+    g.fillText(`Item ${items.indexOf(it) + 1} of ${items.length}`, 28, 206);
+  }
+  g.fillStyle = '#9aa3ad'; g.font = '22px system-ui, sans-serif';
+  const lines = ['Trigger/grip: grab · both hands: resize', 'R-stick ↕ size  ↔ rotate · A: 100% · B: floor', 'L-stick: walk · X: bring here · Y: next item'];
+  lines.forEach((l, i) => g.fillText(l, 28, 290 + i * 34));
+  hudTex.needsUpdate = true;
+}
+function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+// ---------- Main loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (renderer.xr.isPresenting) {
+    updateGamepads(dt);
+    updateGrabs();
+    updateHover();
+    hudTimer += dt;
+    if (hudDirty && hudTimer > 0.1) { drawHud(); hudDirty = false; hudTimer = 0; }
+  } else {
+    controls.update();
+  }
+  renderer.render(scene, camera);
+});
+
+window.__viewer = { items, handleFiles, THREE }; // for debugging
+</script>
+</body>
+</html>
