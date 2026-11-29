@@ -36,6 +36,9 @@
   .card label { font-size:13px; color:var(--muted); }
   .card input[type=number], .card select { background:#0f1215; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 8px; font:inherit; font-size:14px; }
   .card input[type=number] { width:90px; }
+  .card .msg { color:var(--accent); font-size:13px; min-height:0; margin-top:6px; }
+  .card input[type=range] { width:140px; accent-color:var(--accent); }
+  .btn.on { background:var(--accent2); color:#06170d; border-color:var(--accent2); }
   .card .grid { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; margin:8px 0; }
   .x { background:none; border:none; color:var(--muted); font-size:18px; cursor:pointer; padding:0 4px; }
   .x:hover { color:var(--danger); }
@@ -61,7 +64,7 @@
 <body>
 <div id="app">
   <aside id="panel">
-    <h1>Life Size Viewer</h1>
+    <h1>Life Size Viewer <span style="font-size:12px;color:var(--muted);font-weight:400">v2</span></h1>
     <p class="sub">STL · OBJ · GLB · PLY · 3MF · JPG · PNG · WEBP — view at real size or bigger in VR or passthrough.</p>
 
     <div class="row">
@@ -82,7 +85,8 @@
     <details open>
       <summary>Controls in the headset</summary>
       <table>
-        <tr><td>Trigger or grip</td><td>Grab and move the item you point at</td></tr>
+        <tr><td>Y button, or ☰ on your left hand</td><td><b>Open the menu</b>: delete, exit VR, 3D photo, life size, next item…</td></tr>
+        <tr><td>Trigger or grip</td><td>Grab and move the item you point at · press menu buttons</td></tr>
         <tr><td>Grab with both hands</td><td>Pull apart to enlarge, push together to shrink, twist to rotate (snaps to 100%)</td></tr>
         <tr><td>Right stick ↑ / ↓</td><td>Make selected item bigger / smaller</td></tr>
         <tr><td>Right stick ← / →</td><td>Rotate selected item</td></tr>
@@ -90,11 +94,11 @@
         <tr><td>B</td><td>Put it on the floor</td></tr>
         <tr><td>Left stick</td><td>Walk around (or just walk for real)</td></tr>
         <tr><td>X</td><td>Bring selected item in front of you</td></tr>
-        <tr><td>Y</td><td>Select next item</td></tr>
         <tr><td>Left stick click</td><td>Show / hide the info panel on your left hand</td></tr>
-        <tr><td>Hand tracking</td><td>Pinch = grab, pinch with both hands = resize</td></tr>
+        <tr><td>Hand tracking</td><td>Pinch = grab or press, pinch with both hands = resize. Point at ☰ on your left wrist and pinch to open the menu.</td></tr>
       </table>
-      <p>To add more files, exit VR (Meta button → exit), add them here, then enter again. Everything stays where you left it.</p>
+      <p>To add more files, press <b>Exit VR</b> in the menu, add them here, then enter again. Everything stays where you left it.</p>
+      <p><b>3D photos:</b> an AI model estimates the depth of your photo and turns it into a 3D relief, like the Quest gallery effect. The first time, it downloads the model (about 25–50 MB) and takes a few seconds; after that it's cached.</p>
     </details>
   </aside>
   <main id="view">
@@ -252,7 +256,7 @@ async function loadImageMesh(file) {
   tex.generateMipmaps = true;
   const aspect = h0 / w0;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, toneMapped: false }));
-  return { mesh, aspect, pxW: w0, pxH: h0 };
+  return { mesh, aspect, pxW: w0, pxH: h0, canvas };
 }
 
 // ---------- Items ----------
@@ -296,7 +300,7 @@ function recenter(item) {
 function applyScale(item) {
   item.userScale = THREE.MathUtils.clamp(item.userScale, MIN_SCALE, MAX_SCALE);
   item.root.scale.setScalar(item.baseScale * item.userScale);
-  hudDirty = true;
+  hudDirty = true; menuDirty = true;
   updateCard(item);
 }
 
@@ -383,7 +387,166 @@ function select(item) {
     if (it.outline) it.outline.visible = it === item;
     it.card?.classList.toggle('sel', it === item);
   }
-  hudDirty = true;
+  hudDirty = true; menuDirty = true;
+}
+
+
+// ---------- 3D photos (AI depth estimation) ----------
+const DEPTH_MODEL = 'onnx-community/depth-anything-v2-small';
+const WORKER_SRC = `
+import { pipeline, RawImage } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+let pipe = null, device = null;
+async function getPipe() {
+  if (pipe) return pipe;
+  const progress = (p) => {
+    if (p.status === 'progress' && String(p.file || '').endsWith('.onnx')) postMessage({ type: 'progress', progress: p.progress });
+  };
+  let gpu = false;
+  try { const a = self.navigator && navigator.gpu && await navigator.gpu.requestAdapter(); gpu = !!a && a.features.has('shader-f16'); } catch (e) {}
+  if (gpu) {
+    try { pipe = await pipeline('depth-estimation', '${DEPTH_MODEL}', { device: 'webgpu', dtype: 'fp16', progress_callback: progress }); device = 'webgpu'; return pipe; }
+    catch (e) { pipe = null; }
+  }
+  pipe = await pipeline('depth-estimation', '${DEPTH_MODEL}', { device: 'wasm', dtype: 'q8', progress_callback: progress });
+  device = 'wasm';
+  return pipe;
+}
+self.onmessage = async (e) => {
+  const { id, rgb, width, height } = e.data;
+  try {
+    const p = await getPipe();
+    postMessage({ type: 'status', id, text: 'Working out depth…' });
+    const out = await p(new RawImage(rgb, width, height, 3));
+    const t = out.predicted_depth;
+    const [h, w] = t.dims.slice(-2);
+    const depth = Float32Array.from(t.data);
+    postMessage({ type: 'done', id, depth, w, h, device }, [depth.buffer]);
+  } catch (err) {
+    postMessage({ type: 'error', id, message: String((err && err.message) || err) });
+  }
+};`;
+
+let depthWorker = null;
+const depthJobs = new Map();
+let depthJobId = 0;
+function getDepthWorker() {
+  if (depthWorker) return depthWorker;
+  depthWorker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })), { type: 'module' });
+  depthWorker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'progress') { for (const j of depthJobs.values()) j.onStatus(`Downloading 3D model… ${Math.round(m.progress)}%`); return; }
+    const job = depthJobs.get(m.id); if (!job) return;
+    if (m.type === 'status') job.onStatus(m.text);
+    else if (m.type === 'done') { depthJobs.delete(m.id); job.resolve(m); }
+    else if (m.type === 'error') { depthJobs.delete(m.id); job.reject(new Error(m.message)); }
+  };
+  depthWorker.onerror = (e) => {
+    for (const j of depthJobs.values()) j.reject(new Error(e.message || 'could not start the 3D engine (needs internet)'));
+    depthJobs.clear(); depthWorker = null;
+  };
+  return depthWorker;
+}
+
+// Real estimator: runs Depth Anything V2 in a background worker so VR keeps running smoothly.
+function workerEstimateDepth(item, onStatus) {
+  const src = item.srcCanvas, maxSide = 640;
+  const k = Math.min(1, maxSide / Math.max(src.width, src.height));
+  const w = Math.max(8, Math.round(src.width * k)), h = Math.max(8, Math.round(src.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0, w, h);
+  const rgba = g.getImageData(0, 0, w, h).data, rgb = new Uint8ClampedArray(w * h * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; }
+  return new Promise((resolve, reject) => {
+    const id = ++depthJobId;
+    depthJobs.set(id, { resolve, reject, onStatus });
+    onStatus('Starting 3D engine…');
+    getDepthWorker().postMessage({ id, rgb, width: w, height: h }, [rgb.buffer]);
+  });
+}
+const api = { estimateDepth: workerEstimateDepth };
+
+// normalise (robust min/max) and lightly smooth the depth map
+function processDepth({ depth, w, h }) {
+  const sample = []; const step = Math.max(1, Math.floor(depth.length / 20000));
+  for (let i = 0; i < depth.length; i += step) sample.push(depth[i]);
+  sample.sort((a, b) => a - b);
+  const lo = sample[Math.floor(sample.length * 0.01)], hi = sample[Math.floor(sample.length * 0.99)];
+  const range = Math.max(hi - lo, 1e-6);
+  let a = new Float32Array(depth.length);
+  for (let i = 0; i < depth.length; i++) a[i] = Math.min(1, Math.max(0, (depth[i] - lo) / range));
+  for (let pass = 0; pass < 2; pass++) {
+    const b = new Float32Array(a.length);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sum = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= w) continue; sum += a[yy * w + xx]; n++; } }
+      b[y * w + x] = sum / n;
+    }
+    a = b;
+  }
+  return { data: a, w, h };
+}
+
+function sampleDepth(d, u, v) {
+  const x = u * (d.w - 1), y = v * (d.h - 1);
+  const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(x0 + 1, d.w - 1), y1 = Math.min(y0 + 1, d.h - 1);
+  const fx = x - x0, fy = y - y0, D = d.data;
+  const top = D[y0 * d.w + x0] * (1 - fx) + D[y0 * d.w + x1] * fx;
+  const bot = D[y1 * d.w + x0] * (1 - fx) + D[y1 * d.w + x1] * fx;
+  return top * (1 - fy) + bot * fy;
+}
+
+function rebuildImageGeometry(item) {
+  let geo;
+  if (item.is3D && item.depth) {
+    const long = 400;
+    const sx = item.aspect <= 1 ? long : Math.max(2, Math.round(long / item.aspect));
+    const sy = item.aspect <= 1 ? Math.max(2, Math.round(long * item.aspect)) : long;
+    geo = new THREE.PlaneGeometry(1, item.aspect, sx, sy);
+    const pos = geo.attributes.position, uv = geo.attributes.uv;
+    const relief = item.depthAmount * 0.6; // max relief as a fraction of the picture width
+    for (let i = 0; i < pos.count; i++) pos.setZ(i, (sampleDepth(item.depth, uv.getX(i), 1 - uv.getY(i)) - 0.5) * relief);
+    geo.computeVertexNormals();
+  } else {
+    geo = new THREE.PlaneGeometry(1, item.aspect);
+  }
+  const old = item.object.geometry;
+  item.object.geometry = prepGeometry(geo);
+  old.disposeBoundsTree?.(); old.dispose();
+  recenter(item);
+  applyScale(item);
+  if (item.ui?.b3d) { item.ui.b3d.textContent = item.is3D ? '3D photo: on' : '3D photo: off'; item.ui.b3d.classList.toggle('on', item.is3D); }
+  menuDirty = true;
+}
+
+function setItemMsg(item, text) {
+  item.msg = text;
+  if (item.ui?.msg) item.ui.msg.textContent = text;
+  hudDirty = true; menuDirty = true;
+}
+
+async function setImage3D(item, on) {
+  if (item.kind !== 'image') return;
+  if (!on) { item.is3D = false; rebuildImageGeometry(item); return; }
+  if (!item.depth) {
+    if (item.depthBusy) return;
+    item.depthBusy = true;
+    try {
+      const raw = await api.estimateDepth(item, (t) => setItemMsg(item, t));
+      item.depth = processDepth(raw);
+    } catch (e) {
+      console.error(e);
+      item.depthBusy = false;
+      const m = String(e.message || e);
+      setItemMsg(item, /fetch|network|load/i.test(m) ? '3D failed: couldn\'t download the AI model — check your internet and try again' : '3D failed: ' + m);
+      return;
+    }
+    item.depthBusy = false;
+    if (!items.includes(item)) return;
+  }
+  item.is3D = true;
+  setItemMsg(item, '');
+  rebuildImageGeometry(item);
 }
 
 // ---------- File handling ----------
@@ -397,10 +560,10 @@ async function handleFiles(fileList) {
     setStatus(`Loading ${file.name}…`);
     try {
       if (isImage) {
-        const { mesh, aspect, pxW, pxH } = await loadImageMesh(file);
+        const { mesh, aspect, pxW, pxH, canvas } = await loadImageMesh(file);
         // default: longest side = 1 m. Set the real size in the card.
         const widthM = aspect > 1 ? 1 / aspect : 1;
-        added.push(addItem({ kind: 'image', name: file.name, baseScale: widthM, userScale: 1, aspect, px: `${pxW}×${pxH}px`, imgUnit: 'cm' }, mesh));
+        added.push(addItem({ kind: 'image', name: file.name, baseScale: widthM, userScale: 1, aspect, px: `${pxW}×${pxH}px`, imgUnit: 'cm', srcCanvas: canvas, is3D: false, depthAmount: 0.5 }, mesh));
       } else if (['stl', 'obj', 'ply', '3mf', 'glb', 'gltf'].includes(ext)) {
         const obj = await loadModel(file, ext);
         const unit = (ext === 'glb' || ext === 'gltf') ? 'm' : 'mm';
@@ -516,8 +679,20 @@ function buildCard(item) {
     el('button', { class: 'btn small', onclick: () => putOnFloor(item) }, 'On floor'));
   if (item.kind === 'model') btns.append(el('button', { class: 'btn small', title: 'Switch between Z-up and Y-up', onclick: () => setZUp(item, !item.zUp) }, 'Flip up-axis'));
   card.append(btns);
+  if (item.kind === 'image') {
+    const b3d = el('button', { class: 'btn small', onclick: () => setImage3D(item, !item.is3D) }, '3D photo: off');
+    const range = el('input', { type: 'range', min: '0', max: '100', step: '1', value: String(Math.round(item.depthAmount * 100)), title: 'Depth strength' });
+    let t = 0;
+    range.addEventListener('input', () => { item.depthAmount = range.value / 100; clearTimeout(t); t = setTimeout(() => { if (item.is3D) rebuildImageGeometry(item); }, 60); });
+    card.append(el('div', { class: 'row', style: 'margin-top:8px' }, b3d, el('label', {}, 'Depth'), range));
+    item.ui = Object.assign(item.ui || {}, { b3d, range });
+  }
+  const msg = el('div', { class: 'msg' });
+  card.append(msg);
+  item.ui = Object.assign(item.ui || {}, { msg });
 
   item.card = card; item.ui = Object.assign(item.ui || {}, { dims, pct });
+  if (item.ui.b3d) { item.ui.b3d.textContent = item.is3D ? '3D photo: on' : '3D photo: off'; item.ui.b3d.classList.toggle('on', item.is3D); }
   $('#items').append(card);
   updateCard(item);
 }
@@ -589,6 +764,7 @@ async function startXR(mode) {
 }
 function onXREnd() {
   xrMode = null;
+  closeMenu();
   scene.background = VR_BG; floor.visible = true;
   dolly.position.set(0, 0, 0); dolly.quaternion.identity();
   const p = camera.userData.preview;
@@ -667,7 +843,14 @@ function pick(s) {
 
 function startGrab(s) {
   s.grabCount++;
-  if (s.grabCount > 1 || s.grab) return;
+  if (s.grabCount > 1 || s.grab || s.uiPress) return;
+  const ui = pickUI(s);
+  if (ui) {
+    s.uiPress = true;
+    if (ui.id === 'menu') { toggleMenu(); pulse(s, 0.4, 25); }
+    else if (ui.id) { menuAction(ui.id); pulse(s, 0.4, 25); }
+    return;
+  }
   const hit = pick(s);
   if (!hit) return;
   scene.updateMatrixWorld(true);
@@ -680,6 +863,7 @@ function startGrab(s) {
 
 function endGrab(s, force = false) {
   s.grabCount = force ? 0 : Math.max(0, s.grabCount - 1);
+  if (s.grabCount === 0) s.uiPress = false;
   if (s.grabCount > 0 || !s.grab) return;
   const item = s.grab.item;
   s.grab = null;
@@ -747,6 +931,17 @@ function updateHover() {
   for (const s of ctrls) {
     if (!s.handedness) { s.dot.visible = false; continue; }
     if ((hoverTick + s.i) % 2) continue; // alternate controllers each frame
+    const ui = s.grab ? null : pickUI(s);
+    if (s.handedness === 'right' || !ctrls.some(o => o.handedness === 'right')) {
+      const mh = ui?.target === 'menu' ? ui.id : null, hh = ui?.target === 'hud' && ui.id === 'menu';
+      if (mh !== menuHover) { menuHover = mh; menuDirty = true; }
+      if (hh !== hudHover) { hudHover = hh; hudDirty = true; }
+    }
+    if (ui) {
+      s.line.scale.z = ui.dist; s.dot.position.copy(ui.point); s.dot.visible = true;
+      s.line.material.color.set(ui.id ? 0x7ee0a1 : 0xffffff);
+      continue;
+    }
     const hit = s.grab ? null : pick(s);
     s.hover = hit;
     const max = s.isHand ? 0.5 : 5;
@@ -788,8 +983,8 @@ function updateGamepads(dt) {
         dolly.position.addScaledVector(fwd, -ay * speed).addScaledVector(right, ax * speed);
       }
       if (edge(4) && selected) { placeInFront(selected); for (const o of ctrls) if (o.grab?.item === selected) { scene.updateMatrixWorld(true); beginOneHand(o); } pulse(s, 0.4, 30); } // X
-      if (edge(5) && items.length) { const i = items.indexOf(selected); select(items[(i + 1) % items.length]); pulse(s, 0.3, 20); }    // Y
-      if (edge(3)) { hud.visible = !hud.visible; }                                                          // stick click
+      if (edge(5)) { toggleMenu(); pulse(s, 0.3, 20); }                                                     // Y = menu
+      if (edge(3)) { hudOn = !hudOn; }                                                          // stick click
     }
     s.prev = pressed;
   }
@@ -798,9 +993,10 @@ function updateGamepads(dt) {
 // ---------- HUD on the left hand ----------
 const hudCanvas = document.createElement('canvas'); hudCanvas.width = 640; hudCanvas.height = 400;
 const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
-const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.192, 0.12), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, toneMapped: false }));
-hud.renderOrder = 999; hud.raycast = () => {};
-let hudDirty = true, hudTimer = 0;
+const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.224, 0.14), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, toneMapped: false }));
+hud.renderOrder = 999;
+const HUD_MENU_BTN = { x: 470, y: 14, w: 156, h: 70 };
+let hudDirty = true, hudTimer = 0, hudHover = false, hudOn = true;
 
 function attachHud() {
   const left = ctrls.find(s => s.handedness === 'left');
@@ -829,7 +1025,7 @@ function drawHud() {
     g.fillStyle = '#9aa3ad'; g.font = '26px system-ui, sans-serif';
     g.fillText('Exit VR and add files on the page.', 28, 104);
   } else {
-    let name = it.name; while (g.measureText(name).width > W - 56 && name.length > 4) name = name.slice(0, -2);
+    let name = it.name; while (g.measureText(name).width > W - 230 && name.length > 4) name = name.slice(0, -2);
     if (name !== it.name) name += '…';
     g.fillText(name, 28, 56);
     const life = it.userScale === 1;
@@ -840,31 +1036,182 @@ function drawHud() {
     g.fillText(fmtDims(worldSize(it), it.kind), 28, 172);
     g.fillStyle = '#9aa3ad'; g.font = '22px system-ui, sans-serif';
     g.fillText(`Item ${items.indexOf(it) + 1} of ${items.length}`, 28, 206);
+    if (it.msg) { g.fillStyle = '#4cc2ff'; g.fillText(it.msg, 28, 240); }
   }
+  // menu button
+  const b = HUD_MENU_BTN;
+  g.fillStyle = hudHover ? '#4cc2ff' : '#2b313a'; roundRect(g, b.x, b.y, b.w, b.h, 16); g.fill();
+  g.fillStyle = hudHover ? '#06121b' : '#e8ebef'; g.font = '600 30px system-ui, sans-serif'; g.textAlign = 'center';
+  g.fillText('☰ Menu', b.x + b.w / 2, b.y + 47); g.textAlign = 'left';
   g.fillStyle = '#9aa3ad'; g.font = '22px system-ui, sans-serif';
-  const lines = ['Trigger/grip: grab · both hands: resize', 'R-stick ↕ size  ↔ rotate · A: 100% · B: floor', 'L-stick: walk · X: bring here · Y: next item'];
+  const lines = ['Trigger/grip: grab · both hands: resize', 'R-stick ↕ size  ↔ rotate · A: 100% · B: floor', 'L-stick: walk · X: bring here · Y: MENU'];
   lines.forEach((l, i) => g.fillText(l, 28, 290 + i * 34));
   hudTex.needsUpdate = true;
 }
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
 
+
+// ---------- Floating menu (Y button or ☰ on the left hand) ----------
+const MENU_W = 1120, MENU_H = 840;
+const menuCanvas = document.createElement('canvas'); menuCanvas.width = MENU_W; menuCanvas.height = MENU_H;
+const menuTex = new THREE.CanvasTexture(menuCanvas); menuTex.colorSpace = THREE.SRGBColorSpace;
+const menuMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.42), new THREE.MeshBasicMaterial({ map: menuTex, transparent: true, depthTest: false, toneMapped: false }));
+menuMesh.renderOrder = 1000; menuMesh.visible = false;
+scene.add(menuMesh);
+let menuDirty = true, menuTimer = 0, menuHover = null, confirmDeleteUntil = 0, menuNote = '';
+
+const isImg = () => selected?.kind === 'image';
+function menuButtons() {
+  const pad = 24, gap = 16, top = pad + 110 + 24, rowH = 130, colW = (MENU_W - pad * 2 - gap * 2) / 3;
+  const B = [
+    { id: 'prev', x: pad, y: pad, w: 120, h: 110, label: '◀', enabled: () => items.length > 1 },
+    { id: 'next', x: MENU_W - pad - 120 - gap - 120, y: pad, w: 120, h: 110, label: '▶', enabled: () => items.length > 1 },
+    { id: 'close', x: MENU_W - pad - 120, y: pad, w: 120, h: 110, label: '✕' },
+  ];
+  const rows = [
+    [['life', 'Life size 100%'], ['bigger', 'Bigger ×2'], ['smaller', 'Smaller ÷2']],
+    [['here', 'Bring here'], ['floor', 'On floor'], ['face', 'Face me']],
+    [['3d', () => selected?.depthBusy ? '3D: working…' : (selected?.is3D ? '3D photo: ON' : '3D photo: OFF'), isImg],
+     ['depthless', 'Less depth', () => isImg() && selected.is3D], ['depthmore', 'More depth', () => isImg() && selected.is3D]],
+    [['delete', () => performance.now() < confirmDeleteUntil ? 'Tap again to delete' : '🗑 Delete', null, true],
+     ['grid', () => floor.visible ? 'Hide floor' : 'Show floor', () => xrMode === 'immersive-vr'],
+     ['exit', 'Exit VR ⏏', null, false, true]],
+  ];
+  rows.forEach((r, ri) => r.forEach(([id, label, enabled, danger, accent], ci) => B.push({
+    id, label, x: pad + ci * (colW + gap), y: top + ri * (rowH + gap), w: colW, h: rowH, danger, accent,
+    enabled: enabled || (() => !!selected || id === 'exit' || id === 'grid'),
+  })));
+  return B;
+}
+let MENU_BTNS = menuButtons();
+
+function drawMenu() {
+  const g = menuCanvas.getContext('2d');
+  g.clearRect(0, 0, MENU_W, MENU_H);
+  g.fillStyle = 'rgba(16,19,23,0.94)'; roundRect(g, 0, 0, MENU_W, MENU_H, 36); g.fill();
+  g.strokeStyle = '#2c323a'; g.lineWidth = 3; roundRect(g, 1.5, 1.5, MENU_W - 3, MENU_H - 3, 36); g.stroke();
+  // title
+  g.textAlign = 'center'; g.fillStyle = '#e8ebef'; g.font = '600 38px system-ui, sans-serif';
+  const it = selected;
+  let title = it ? it.name : 'No items — exit VR to add files';
+  while (g.measureText(title).width > 560 && title.length > 4) title = title.slice(0, -2);
+  if (it && title !== it.name) title += '…';
+  g.fillText(title, 24 + 120 + (MENU_W - 24 * 2 - 120 * 3 - 16) / 2, 70);
+  if (it) {
+    g.font = '28px system-ui, sans-serif'; g.fillStyle = it.userScale === 1 ? '#7ee0a1' : '#4cc2ff';
+    g.fillText(`${fmtPct(it.userScale)}${it.userScale === 1 ? ' · life size' : ''} · ${fmtDims(worldSize(it), it.kind)} · ${items.indexOf(it) + 1}/${items.length}`, 24 + 120 + (MENU_W - 24 * 2 - 120 * 3 - 16) / 2, 115);
+  }
+  for (const b of MENU_BTNS) {
+    const en = b.enabled ? b.enabled() : true, hov = en && menuHover === b.id;
+    let bg = '#252a31', fg = '#e8ebef';
+    if (b.danger) { bg = performance.now() < confirmDeleteUntil ? '#ff6b6b' : '#3a2326'; fg = performance.now() < confirmDeleteUntil ? '#1a0507' : '#ff9b9b'; }
+    if (b.accent) { bg = '#3a4cff'; fg = '#fff'; }
+    if (b.id === '3d' && selected?.is3D) { bg = '#2e5a3e'; }
+    if (hov) { bg = b.danger ? '#ff6b6b' : '#4cc2ff'; fg = '#06121b'; }
+    g.globalAlpha = en ? 1 : 0.3;
+    g.fillStyle = bg; roundRect(g, b.x, b.y, b.w, b.h, 22); g.fill();
+    g.fillStyle = fg; g.font = `600 ${b.w < 200 ? 52 : 36}px system-ui, sans-serif`;
+    const label = typeof b.label === 'function' ? b.label() : b.label;
+    g.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + (b.w < 200 ? 18 : 13));
+    g.globalAlpha = 1;
+  }
+  g.font = '28px system-ui, sans-serif'; g.fillStyle = '#9aa3ad';
+  const note = (it && it.msg) || menuNote || 'Exit VR to add more files · Y closes this menu';
+  g.fillStyle = (it && it.msg) ? '#4cc2ff' : '#9aa3ad';
+  g.fillText(note, MENU_W / 2, MENU_H - 32);
+  g.textAlign = 'left';
+  menuTex.needsUpdate = true;
+}
+
+function openMenu() {
+  const { pos, dir } = viewerPose();
+  camera.getWorldPosition(pos);
+  menuMesh.position.copy(pos).addScaledVector(dir, 0.6); menuMesh.position.y = pos.y - 0.12;
+  menuMesh.lookAt(pos.x, pos.y - 0.05, pos.z);
+  menuMesh.visible = true; menuDirty = true; menuNote = '';
+}
+function closeMenu() { menuMesh.visible = false; menuHover = null; confirmDeleteUntil = 0; }
+function toggleMenu() { menuMesh.visible ? closeMenu() : openMenu(); }
+
+function regrabSelected() { scene.updateMatrixWorld(true); for (const o of ctrls) if (o.grab?.item === selected && o.grab.offset) beginOneHand(o); }
+
+function menuAction(id) {
+  const it = selected;
+  switch (id) {
+    case 'close': closeMenu(); return;
+    case 'prev': case 'next': {
+      if (!items.length) return;
+      const i = items.indexOf(it), n = items.length;
+      select(items[((i < 0 ? 0 : i) + (id === 'next' ? 1 : -1) + n) % n]); break;
+    }
+    case 'exit': closeMenu(); renderer.xr.getSession()?.end(); return;
+    case 'grid': floor.visible = !floor.visible; break;
+  }
+  if (!it) { menuDirty = true; return; }
+  switch (id) {
+    case 'life': it.userScale = 1; applyScale(it); regrabSelected(); break;
+    case 'bigger': it.userScale *= 2; applyScale(it); regrabSelected(); break;
+    case 'smaller': it.userScale /= 2; applyScale(it); regrabSelected(); break;
+    case 'here': placeInFront(it); regrabSelected(); break;
+    case 'floor': putOnFloor(it); regrabSelected(); break;
+    case 'face': {
+      const { pos } = viewerPose();
+      const d = pos.clone().sub(it.root.position); d.y = 0;
+      it.root.quaternion.setFromAxisAngle(Y, Math.atan2(d.x, d.z)); regrabSelected(); break;
+    }
+    case '3d': if (it.kind === 'image' && !it.depthBusy) setImage3D(it, !it.is3D); break;
+    case 'depthless': it.depthAmount = Math.max(0.1, it.depthAmount - 0.15); if (it.ui?.range) it.ui.range.value = Math.round(it.depthAmount * 100); rebuildImageGeometry(it); break;
+    case 'depthmore': it.depthAmount = Math.min(2, it.depthAmount + 0.15); if (it.ui?.range) it.ui.range.value = Math.round(Math.min(1, it.depthAmount) * 100); rebuildImageGeometry(it); break;
+    case 'delete':
+      if (performance.now() < confirmDeleteUntil) { confirmDeleteUntil = 0; removeItem(it); menuNote = `Deleted ${it.name}`; }
+      else confirmDeleteUntil = performance.now() + 3000;
+      break;
+  }
+  menuDirty = true;
+}
+
+// returns {target:'menu'|'hud', id, point, dist} if the ray hits UI
+function pickUI(s) {
+  rayFrom(s);
+  if (menuMesh.visible) {
+    const h = raycaster.intersectObject(menuMesh, false)[0];
+    if (h && h.uv) {
+      const px = h.uv.x * MENU_W, py = (1 - h.uv.y) * MENU_H;
+      const b = MENU_BTNS.find(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h && (!b.enabled || b.enabled()));
+      return { target: 'menu', id: b?.id || null, point: h.point, dist: h.distance };
+    }
+  }
+  if (hud.visible && hud.parent && hud.parent !== s.grip) {
+    const h = raycaster.intersectObject(hud, false)[0];
+    if (h && h.uv) {
+      const px = h.uv.x * hudCanvas.width, py = (1 - h.uv.y) * hudCanvas.height, b = HUD_MENU_BTN;
+      const onBtn = px >= b.x - 10 && px <= b.x + b.w + 10 && py >= b.y - 10 && py <= b.y + b.h + 10;
+      return { target: 'hud', id: onBtn ? 'menu' : null, point: h.point, dist: h.distance };
+    }
+  }
+  return null;
+}
+
 // ---------- Main loop ----------
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
+  hud.visible = renderer.xr.isPresenting && hudOn;
   if (renderer.xr.isPresenting) {
     updateGamepads(dt);
     updateGrabs();
     updateHover();
     hudTimer += dt;
     if (hudDirty && hudTimer > 0.1) { drawHud(); hudDirty = false; hudTimer = 0; }
+    menuTimer += dt;
+    if (menuMesh.visible && (menuDirty || confirmDeleteUntil) && menuTimer > 0.08) { drawMenu(); menuDirty = false; menuTimer = 0; }
   } else {
     controls.update();
   }
   renderer.render(scene, camera);
 });
 
-window.__viewer = { items, handleFiles, THREE }; // for debugging
+window.__viewer = { items, handleFiles, THREE, api, setImage3D, menuAction, drawMenu, menuCanvas, drawHud, hudCanvas, openMenu, menuMesh, get selected() { return selected; } }; // for debugging
 </script>
 </body>
 </html>
